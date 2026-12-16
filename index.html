@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0A0F">
+<title>Lakou</title>
+<link rel="manifest" href="manifest.webmanifest">
+<style>html,body,#root{margin:0;height:100%;background:#0B0A0F}body{overscroll-behavior:none}</style>
+<script type="importmap">
+{"imports":{
+ "react":"https://esm.sh/react@18.3.1",
+ "react/jsx-runtime":"https://esm.sh/react@18.3.1/jsx-runtime",
+ "react-dom/client":"https://esm.sh/react-dom@18.3.1/client?external=react",
+ "lucide-react":"https://esm.sh/lucide-react@0.383.0?external=react"
+}}
+</script>
+</head>
+<body>
+<div id="root"></div>
+<script>
+// Remplace le stockage de Claude : garde les données locales (stories, chat…) sur l'appareil.
+window.storage = {
+  async get(k){ const v = localStorage.getItem("lk:"+k); if (v === null) throw new Error("absent"); return { key:k, value:v }; },
+  async set(k,v){ localStorage.setItem("lk:"+k, v); return { key:k, value:v }; },
+  async delete(k){ localStorage.removeItem("lk:"+k); return { key:k, deleted:true }; },
+  async list(p){ return { keys:Object.keys(localStorage).filter(x=>x.startsWith("lk:"+(p||""))).map(x=>x.slice(3)) }; }
+};
+</script>
+<script type="module">
+import React from "react";
+import { createRoot } from "react-dom/client";
+import App from "./app.js";
+createRoot(document.getElementById("root")).render(React.createElement(App));
+</script>
+</body>
+</html>
