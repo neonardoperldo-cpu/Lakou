@@ -861,6 +861,12 @@ export default function Lakou() {
             return;
         (async () => {
             try {
+                if (oauthTokens) {
+                    const me = await fetch(SB_URL + "/auth/v1/user", { headers: { apikey: SB_KEY, Authorization: "Bearer " + oauthTokens.access_token } }).then((r) => r.json());
+                    if (me?.id)
+                        sbSave({ ...oauthTokens, user: me });
+                    oauthTokens = null;
+                }
                 if (!(await sbCheck())) {
                     showToast("Mode test hors ligne : rien n'est enregistré sur le serveur.");
                     return;
@@ -1605,6 +1611,15 @@ try {
     const hash = new URLSearchParams(location.hash.slice(1));
     if (hash.get("type") === "recovery" && hash.get("access_token")) {
         recoveryToken = hash.get("access_token");
+        history.replaceState(null, "", location.pathname + location.search);
+    }
+}
+catch (e) { }
+let oauthTokens = null; // jetons reçus au retour de « Continuer avec Google »
+try {
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (h.get("access_token") && h.get("refresh_token") && h.get("type") !== "recovery") {
+        oauthTokens = { access_token: h.get("access_token"), refresh_token: h.get("refresh_token"), expires_at: Number(h.get("expires_at")) || Math.floor(Date.now() / 1000) + Number(h.get("expires_in") || 3600) };
         history.replaceState(null, "", location.pathname + location.search);
     }
 }
@@ -2484,6 +2499,10 @@ function AuthView({ ctx, authMode, setAuthMode, authForm, setAuthForm, authError
     const { t, theme } = ctx;
     const [screen, setScreen] = useState(authStart === "email" ? "email" : "select"); // select | email | phone | forgot
     const [showGoogle, setShowGoogle] = useState(authStart === "google");
+    const [googleOn, setGoogleOn] = useState(false);
+    useEffect(() => {
+        fetch(SB_URL + "/auth/v1/settings", { headers: { apikey: SB_KEY } }).then((r) => r.json()).then((d) => setGoogleOn(Boolean(d?.external?.google))).catch(() => { });
+    }, []);
     useEffect(() => { authStart = null; }, []);
     const [phone, setPhone] = useState("");
     const [phoneCode, setPhoneCode] = useState("");
@@ -2526,7 +2545,7 @@ function AuthView({ ctx, authMode, setAuthMode, authForm, setAuthForm, authError
         setAuthMode("login");
     }
     if (screen === "select") {
-        return (_jsxs("div", { style: { padding: 24 }, children: [_jsx("div", { style: { display: "flex", justifyContent: "center", marginBottom: 18 }, children: _jsx("span", { className: "lk-display", style: { fontSize: 30, fontWeight: 800 }, children: "Lakou" }) }), _jsxs("button", { className: "lk-btn", onClick: () => setScreen("email"), style: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, background: theme.card, border: `1px solid ${theme.edge}`, color: theme.cream, borderRadius: 12, padding: 12, fontSize: 13.5, fontWeight: 700, marginBottom: 10 }, children: [_jsx(Mail, { size: 16 }), " ", t.continueEmail] }), _jsx("div", { style: { textAlign: "center", color: theme.muted, fontWeight: 700, margin: "48px 0 12px" }, children: "ou" }), _jsx("button", { className: "lk-btn", onClick: () => setScreen("email"), style: { width: "100%", background: theme.teal, color: "#fff", borderRadius: 12, padding: 14, fontWeight: 800 }, children: t.login }), showGoogle && (_jsx(GoogleModal, { t: t, theme: theme, onClose: () => setShowGoogle(false), onPick: (name, email) => { setShowGoogle(false); ctx.handleGoogleAuth(name, email); } }))] }));
+        return (_jsxs("div", { style: { padding: 24 }, children: [_jsx("div", { style: { display: "flex", justifyContent: "center", marginBottom: 18 }, children: _jsx("span", { className: "lk-display", style: { fontSize: 30, fontWeight: 800 }, children: "Lakou" }) }), googleOn && (_jsxs("button", { className: "lk-btn", onClick: () => { location.href = SB_URL + "/auth/v1/authorize?provider=google&redirect_to=" + encodeURIComponent(location.href.split("#")[0]); }, style: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, background: "#fff", color: "#1f1f1f", borderRadius: 12, padding: 13, fontWeight: 700, marginBottom: 10 }, children: [_jsxs("svg", { width: "18", height: "18", viewBox: "0 0 48 48", "aria-hidden": "true", children: [_jsx("path", { fill: "#EA4335", d: "M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.5 17.7 9.5 24 9.5z" }), _jsx("path", { fill: "#4285F4", d: "M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.6 5.9c4.4-4.1 7-10.1 7-17.6z" }), _jsx("path", { fill: "#FBBC05", d: "M10.5 28.7c-.5-1.5-.8-3-.8-4.7s.3-3.2.8-4.7l-7.9-6.1C.9 16.4 0 20.100 0 24s.9 7.600 2.600 10.800l7.900-6.100z" }), _jsx("path", { fill: "#34A853", d: "M24 48c6.500 0 11.900-2.100 15.900-5.800l-7.600-5.900c-2.100 1.400-4.900 2.300-8.300 2.300-6.300 0-11.600-4-13.500-9.700l-7.900 6.100C6.500 42.600 14.600 48 24 48z" })] }), "Continuer avec Google"] })), _jsxs("button", { className: "lk-btn", onClick: () => setScreen("email"), style: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, background: theme.card, border: `1px solid ${theme.edge}`, color: theme.cream, borderRadius: 12, padding: 12, fontSize: 13.5, fontWeight: 700, marginBottom: 10 }, children: [_jsx(Mail, { size: 16 }), " ", t.continueEmail] }), _jsx("div", { style: { textAlign: "center", color: theme.muted, fontWeight: 700, margin: "48px 0 12px" }, children: "ou" }), _jsx("button", { className: "lk-btn", onClick: () => setScreen("email"), style: { width: "100%", background: theme.teal, color: "#fff", borderRadius: 12, padding: 14, fontWeight: 800 }, children: t.login }), showGoogle && (_jsx(GoogleModal, { t: t, theme: theme, onClose: () => setShowGoogle(false), onPick: (name, email) => { setShowGoogle(false); ctx.handleGoogleAuth(name, email); } }))] }));
     }
     if (screen === "phone") {
         return (_jsxs("div", { style: { padding: 24 }, children: [_jsxs("button", { className: "lk-btn", onClick: () => { setScreen("select"); setPhoneStage("enter"); setPhone(""); setPhoneCode(""); setPhoneError(""); }, style: { background: "none", color: theme.muted, fontSize: 12, display: "flex", alignItems: "center", gap: 4, marginBottom: 14 }, children: [_jsx(ArrowLeft, { size: 14 }), " ", t.backBtn] }), _jsx("div", { className: "lk-display", style: { fontSize: 18, fontWeight: 700, marginBottom: 10 }, children: t.continuePhone }), phoneStage === "enter" ? (_jsxs(_Fragment, { children: [_jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: t.phoneNumber }), _jsx("input", { value: phone, onChange: (e) => setPhone(e.target.value), placeholder: t.phonePlaceholder, style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 10, color: theme.cream, margin: "6px 0 14px", fontSize: 13.5 } }), _jsx("button", { className: "lk-btn", onClick: sendPhoneCode, style: { width: "100%", background: theme.teal, color: "#fff", fontWeight: 700, padding: 12, borderRadius: 12, fontSize: 13.5 }, children: t.sendCode })] })) : (_jsxs(_Fragment, { children: [_jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: t.verificationCode }), _jsx("input", { value: phoneCode, onChange: (e) => setPhoneCode(e.target.value), maxLength: 6, style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 10, color: theme.cream, margin: "6px 0 8px", fontSize: 13.5 } }), phoneError && _jsx("div", { style: { color: theme.sunset, fontSize: 12, marginBottom: 10 }, children: phoneError }), _jsx("button", { className: "lk-btn", onClick: verifyPhoneCode, style: { width: "100%", background: theme.teal, color: "#fff", fontWeight: 700, padding: 12, borderRadius: 12, fontSize: 13.5, marginBottom: 8 }, children: t.verifyCode }), _jsx("button", { className: "lk-btn", onClick: sendPhoneCode, style: { width: "100%", background: "none", color: theme.gold, fontWeight: 700, padding: 8, fontSize: 12 }, children: t.resendCode })] })), _jsx("div", { style: { fontSize: 10.5, color: theme.muted, textAlign: "center", marginTop: 14 }, children: t.demoModeSms })] }));
