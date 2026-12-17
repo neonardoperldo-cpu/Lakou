@@ -830,7 +830,7 @@ export default function Lakou() {
     const hues = ["#17141F", "#1E1420", "#13141F", "#1B1220"];
     async function syncFromServer() {
         const [profiles, clips, likes, comments, follows] = await Promise.all([
-            sbFetch("/rest/v1/profiles?select=id,username,display_name,bio,created_at"),
+            sbFetch("/rest/v1/profiles?select=id,username,display_name,bio,created_at,avatar_url,cover,location,link"),
             sbFetch("/rest/v1/clips_feed?select=*&order=created_at.desc&limit=60"),
             sbFetch("/rest/v1/likes?select=user_id,clip_id"),
             sbFetch("/rest/v1/comments?select=user_id,clip_id,body,created_at&order=created_at.asc"),
@@ -839,7 +839,7 @@ export default function Lakou() {
         const names = {};
         profiles.forEach((p) => { names[p.id] = p.username; sbIdOf[p.username] = p.id; });
         const nextUsers = {};
-        profiles.forEach((p) => { nextUsers[p.username] = { displayName: p.display_name || p.username, bio: p.bio || "", followers: [], following: [], joinedAt: Date.parse(p.created_at), verified: false, banned: false, interests: [] }; });
+        profiles.forEach((p) => { nextUsers[p.username] = { displayName: p.display_name || p.username, bio: p.bio || "", avatar: p.avatar_url || "", cover: p.cover || undefined, location: p.location || "", link: p.link || "", followers: [], following: [], joinedAt: Date.parse(p.created_at), verified: false, banned: false, interests: [] }; });
         follows.forEach((f) => { const a = names[f.follower_id], b = names[f.following_id]; if (nextUsers[a] && nextUsers[b]) {
             nextUsers[a].following.push(b);
             nextUsers[b].followers.push(a);
@@ -978,12 +978,26 @@ export default function Lakou() {
         });
         pushNotification(toUser, { type: "message", from: currentUser, text: text.slice(0, 80) });
     }
-    function updateProfile(fields) {
+    async function updateProfile(fields) {
         if (!currentUser)
             return;
-        persistUsers({ ...users, [currentUser]: { ...users[currentUser], ...fields } });
+        const next = { ...fields };
+        try {
+            if (sbSession) {
+                showToast("Enregistrement…");
+                if (String(next.avatar || "").startsWith("data:"))
+                    next.avatar = await sbUploadImage(await shrinkImage(next.avatar, 512), "avatar.jpg");
+                if (String(next.cover || "").startsWith("data:"))
+                    next.cover = await sbUploadImage(await shrinkImage(next.cover, 1080), "cover.jpg");
+            }
+        }
+        catch (e) {
+            showToast(e.message);
+            return;
+        }
+        persistUsers({ ...users, [currentUser]: { ...users[currentUser], ...next } });
         if (sbSession)
-            sbFetch(`/rest/v1/profiles?id=eq.${sbSession.user.id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ display_name: String(fields.displayName || "").slice(0, 40), bio: String(fields.bio || "").slice(0, 200) }) }).catch((e) => showToast(e.message));
+            sbFetch(`/rest/v1/profiles?id=eq.${sbSession.user.id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ display_name: String(next.displayName || "").slice(0, 40), bio: String(next.bio || "").slice(0, 200), avatar_url: next.avatar || null, cover: next.cover || null, location: String(next.location || "").slice(0, 80) || null, link: String(next.link || "").slice(0, 200) || null }) }).catch((e) => showToast(e.message));
         showToast(t.saveChanges + " ✓");
         setShowEditProfile(false);
     }
@@ -1707,6 +1721,29 @@ async function sbUploadClip(file, desc, soundName) {
     await sbFetch("/rest/v1/clips", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ description: desc || "", path, sound_name: soundName || null }) });
 }
 async function sbList() { return []; }
+// Photos de profil : réduites puis envoyées sur le serveur (sinon elles disparaissent à la relance)
+function shrinkImage(dataUrl, max) {
+    return new Promise((ok, ko) => {
+        const img = new Image();
+        img.onload = () => {
+            const k = Math.min(1, max / Math.max(img.width, img.height));
+            const c = document.createElement("canvas");
+            c.width = Math.round(img.width * k);
+            c.height = Math.round(img.height * k);
+            c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+            c.toBlob((b) => (b ? ok(b) : ko(new Error("Image illisible."))), "image/jpeg", 0.82);
+        };
+        img.onerror = () => ko(new Error("Image illisible."));
+        img.src = dataUrl;
+    });
+}
+async function sbUploadImage(blob, name) {
+    const path = `${sbSession.user.id}/${name}`;
+    await sbFetch("/storage/v1/object/profiles/" + path, { method: "POST", headers: { "Content-Type": "image/jpeg", "x-upsert": "true" }, body: blob });
+    return `${SB_URL}/storage/v1/object/public/profiles/${path}?v=${Date.now()}`;
+}
+// la couverture est soit une couleur, soit une photo
+const coverBg = (c) => (/^(https?:|data:)/.test(c || "") ? `center / cover no-repeat url("${c}")` : c);
 /* ---------------- FEED ---------------- */
 let homeRefresh = null;
 // Le mot de passe n'est jamais gardé en clair (SHA-256 avec un sel propre à chaque compte).
@@ -1823,7 +1860,7 @@ function FeedView({ ctx }) {
                         else if (String(v.id).startsWith("sb-"))
                             setRemote(flip);
                         else
-                            ctx.toggleLike(v.id, onlyAdd); }, onComments: () => setCommentsFor(v.id), onWhy: () => setWhyFor(v.id), onReport: () => setReportFor(v.id) }, v.id)))] }), whyFor && (_jsx(Modal, { theme: theme, onClose: () => setWhyFor(null), title: t.whyTitle, children: _jsxs("ul", { style: { margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.7, color: theme.cream }, children: [_jsx("li", { children: t.whyInterest }), _jsx("li", { children: t.whyLang }), _jsx("li", { children: t.whyHistory }), _jsx("li", { children: t.whyEngagement })] }) })), commentsFor && commentVideo && (_jsxs(Modal, { theme: theme, onClose: () => setCommentsFor(null), title: (commentVideo.commentsArr || []).length + " " + t.comments, children: [_jsxs("div", { style: { maxHeight: 240, overflowY: "auto", marginBottom: 12 }, children: [(commentVideo.commentsArr || []).length === 0 && _jsx("div", { style: { fontSize: 12.5, color: theme.muted }, children: "\u2014" }), (commentVideo.commentsArr || []).map((c, i) => (_jsxs("div", { style: { padding: "7px 0", borderBottom: `1px solid ${theme.edge}` }, children: [_jsx("span", { style: { fontWeight: 700, fontSize: 12 }, children: c.author }), _jsx("div", { style: { fontSize: 12.5, color: theme.cream }, children: c.text })] }, i)))] }), _jsxs("div", { style: { display: "flex", gap: 8 }, children: [_jsx("input", { value: commentText, onChange: (e) => setCommentText(e.target.value), placeholder: t.addComment, style: { flex: 1, background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 9, color: theme.cream, fontSize: 12.5 } }), _jsx("button", { className: "lk-btn", onClick: () => { if (!commentText.trim())
+                            ctx.toggleLike(v.id, onlyAdd); }, onComments: () => setCommentsFor(v.id), onWhy: () => setWhyFor(v.id), onReport: () => setReportFor(v.id) }, v.id)))] }), whyFor && (_jsx(Modal, { theme: theme, onClose: () => setWhyFor(null), title: t.whyTitle, children: _jsxs("ul", { style: { margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.7, color: theme.cream }, children: [_jsx("li", { children: t.whyInterest }), _jsx("li", { children: t.whyLang }), _jsx("li", { children: t.whyHistory }), _jsx("li", { children: t.whyEngagement })] }) })), commentsFor && commentVideo && (_jsxs(Modal, { theme: theme, onClose: () => setCommentsFor(null), title: (commentVideo.commentsArr || []).length + " " + t.comments, children: [_jsxs("div", { style: { maxHeight: 240, overflowY: "auto", marginBottom: 12 }, children: [(commentVideo.commentsArr || []).length === 0 && _jsx("div", { style: { fontSize: 12.5, color: theme.muted }, children: "\u2014" }), (commentVideo.commentsArr || []).map((c, i) => (_jsxs("div", { style: { padding: "7px 0", borderBottom: `1px solid ${theme.edge}`, display: "flex", gap: 9 }, children: [_jsx(UserAvatar, { users: ctx.users, name: c.author, size: 28, theme: theme }), _jsxs("div", { style: { minWidth: 0 }, children: [_jsx("span", { style: { fontWeight: 700, fontSize: 12 }, children: c.author }), _jsx("div", { style: { fontSize: 12.5, color: theme.cream, overflowWrap: "anywhere" }, children: c.text })] })] }, i)))] }), _jsxs("div", { style: { display: "flex", gap: 8 }, children: [_jsx("input", { value: commentText, onChange: (e) => setCommentText(e.target.value), placeholder: t.addComment, style: { flex: 1, background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 9, color: theme.cream, fontSize: 12.5 } }), _jsx("button", { className: "lk-btn", onClick: () => { if (!commentText.trim())
                                     return; ctx.addComment(commentsFor, commentText.trim()); setCommentText(""); }, style: { background: theme.teal, color: "#fff", fontWeight: 700, borderRadius: 10, padding: "0 14px", fontSize: 12.5 }, children: t.send })] })] })), reportFor && (_jsx(ReportModal, { theme: theme, t: t, onClose: () => setReportFor(null), onSubmit: (reason) => { const vid = videos.find((v) => v.id === reportFor); ctx.submitReport("content", reportFor, vid?.owner, reason); setReportFor(null); } }))] }));
 }
 function Slide({ ctx, v, active, muted, setMuted, slideRef, following, onLike, onComments, onWhy, onReport }) {
@@ -1940,14 +1977,26 @@ function EditProfileModal({ ctx }) {
         `#1B1220`,
         `#13141F`,
     ];
+    const [saving, setSaving] = useState(false);
+    const [imgError, setImgError] = useState("");
     const readImage = (file, setter) => {
         if (!file)
             return;
+        if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
+            setImgError("Choisis une image JPG, PNG ou WebP.");
+            return;
+        }
+        if (file.size > 10 * 1024 * 1024) {
+            setImgError("Image trop lourde (10 Mo maximum).");
+            return;
+        }
+        setImgError("");
         const reader = new FileReader();
         reader.onload = () => setter(reader.result);
+        reader.onerror = () => setImgError("Impossible de lire cette image.");
         reader.readAsDataURL(file);
     };
-    return (_jsxs(Modal, { theme: theme, onClose: () => ctx.setShowEditProfile(false), title: t.editProfileTitle, children: [_jsx("div", { style: { height: 82, borderRadius: 12, background: cover, marginBottom: 10, overflow: "hidden", position: "relative" }, children: _jsxs("label", { className: "lk-btn", style: { position: "absolute", right: 8, bottom: 8, background: "rgba(0,0,0,.5)", color: "#fff", borderRadius: 9, padding: "6px 9px", fontSize: 10, fontWeight: 800, cursor: "pointer" }, children: [_jsx(ImagePlus, { size: 12 }), " Photo de couverture", _jsx("input", { type: "file", accept: "image/*", onChange: e => readImage(e.target.files?.[0], setCover), style: { display: "none" } })] }) }), _jsxs("div", { style: { display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }, children: [_jsx("div", { style: { width: 58, height: 58, borderRadius: "50%", background: `${theme.teal}`, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, color: "#fff", fontSize: 22 }, children: avatar ? _jsx("img", { src: avatar, alt: "", style: { width: "100%", height: "100%", objectFit: "cover" } }) : currentUser[0].toUpperCase() }), _jsxs("label", { className: "lk-btn", style: { background: theme.card, border: `1px solid ${theme.edge}`, color: theme.cream, borderRadius: 9, padding: "7px 10px", fontSize: 10.5, fontWeight: 800, cursor: "pointer" }, children: ["Photo de profil", _jsx("input", { type: "file", accept: "image/*", onChange: e => readImage(e.target.files?.[0], setAvatar), style: { display: "none" } })] })] }), _jsx("div", { style: { display: "flex", gap: 8, marginBottom: 14 }, children: coverOptions.map((c, i) => _jsx("button", { className: "lk-btn", onClick: () => setCover(c), style: { width: 30, height: 30, borderRadius: 8, background: c, border: cover === c ? `2px solid ${theme.cream}` : "none" } }, i)) }), _jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: t.displayNameLabel }), _jsx("input", { value: displayName, onChange: e => setDisplayName(e.target.value), style: fieldStyle(theme) }), _jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: t.bioLabel }), _jsx("textarea", { value: bio, onChange: e => setBio(e.target.value.slice(0, 150)), placeholder: t.bioPlaceholder, rows: 3, style: { ...fieldStyle(theme), resize: "none" } }), _jsxs("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: [_jsx(MapPin, { size: 12 }), " ", t.locationLabel] }), _jsx("input", { value: location, onChange: e => setLocation(e.target.value), placeholder: t.locationPlaceholder, style: fieldStyle(theme) }), _jsxs("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: [_jsx(Link2, { size: 12 }), " ", t.linkLabel] }), _jsx("input", { value: link, onChange: e => setLink(e.target.value), placeholder: t.linkPlaceholder, style: fieldStyle(theme) }), _jsx("button", { className: "lk-btn", onClick: () => ctx.updateProfile({ displayName, bio, location, link, cover, avatar }), style: { width: "100%", background: theme.teal, color: "#fff", fontWeight: 800, padding: 12, borderRadius: 12, fontSize: 13.5, marginTop: 6 }, children: t.saveChanges })] }));
+    return (_jsxs(Modal, { theme: theme, onClose: () => ctx.setShowEditProfile(false), title: t.editProfileTitle, children: [_jsx("div", { style: { height: 82, borderRadius: 12, background: coverBg(cover), marginBottom: 10, overflow: "hidden", position: "relative" }, children: _jsxs("label", { className: "lk-btn", style: { position: "absolute", right: 8, bottom: 8, background: "rgba(0,0,0,.5)", color: "#fff", borderRadius: 9, padding: "6px 9px", fontSize: 10, fontWeight: 800, cursor: "pointer" }, children: [_jsx(ImagePlus, { size: 12 }), " ", String(cover).startsWith("#") ? "Ajouter une photo de couverture" : "Changer la couverture", _jsx("input", { type: "file", accept: "image/jpeg,image/png,image/webp", onChange: e => readImage(e.target.files?.[0], setCover), style: { display: "none" } })] }) }), _jsxs("div", { style: { display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }, children: [_jsx("div", { style: { width: 58, height: 58, borderRadius: "50%", background: `${theme.teal}`, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, color: "#fff", fontSize: 22 }, children: avatar ? _jsx("img", { src: avatar, alt: "", style: { width: "100%", height: "100%", objectFit: "cover" } }) : currentUser[0].toUpperCase() }), _jsxs("label", { className: "lk-btn", style: { background: theme.card, border: `1px solid ${theme.edge}`, color: theme.cream, borderRadius: 9, padding: "7px 10px", fontSize: 10.5, fontWeight: 800, cursor: "pointer" }, children: ["Photo de profil", _jsx("input", { type: "file", accept: "image/jpeg,image/png,image/webp", onChange: e => readImage(e.target.files?.[0], setAvatar), style: { display: "none" } })] }), avatar && _jsx("button", { className: "lk-btn", onClick: () => setAvatar(""), style: { background: "none", color: theme.muted, fontSize: 10.5, fontWeight: 700 }, children: "Retirer" })] }), imgError && _jsx("div", { style: { color: theme.sunset, fontSize: 12, marginBottom: 10 }, children: imgError }), !String(cover).startsWith("#") && _jsx("button", { className: "lk-btn", onClick: () => setCover(theme.teal), style: { background: "none", color: theme.gold, fontSize: 11.5, fontWeight: 700, marginBottom: 10 }, children: "Retirer la photo de couverture" }), _jsx("div", { style: { display: "flex", gap: 8, marginBottom: 14 }, children: coverOptions.map((c, i) => _jsx("button", { className: "lk-btn", onClick: () => setCover(c), style: { width: 30, height: 30, borderRadius: 8, background: c, border: cover === c ? `2px solid ${theme.cream}` : "none" } }, i)) }), _jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: t.displayNameLabel }), _jsx("input", { value: displayName, onChange: e => setDisplayName(e.target.value), style: fieldStyle(theme) }), _jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: t.bioLabel }), _jsx("textarea", { value: bio, onChange: e => setBio(e.target.value.slice(0, 150)), placeholder: t.bioPlaceholder, rows: 3, style: { ...fieldStyle(theme), resize: "none" } }), _jsxs("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: [_jsx(MapPin, { size: 12 }), " ", t.locationLabel] }), _jsx("input", { value: location, onChange: e => setLocation(e.target.value), placeholder: t.locationPlaceholder, style: fieldStyle(theme) }), _jsxs("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: [_jsx(Link2, { size: 12 }), " ", t.linkLabel] }), _jsx("input", { value: link, onChange: e => setLink(e.target.value), placeholder: t.linkPlaceholder, style: fieldStyle(theme) }), _jsx("button", { className: "lk-btn", disabled: saving, onClick: async () => { setSaving(true); await ctx.updateProfile({ displayName, bio, location, link, cover, avatar }); setSaving(false); }, style: { width: "100%", background: theme.teal, color: "#fff", fontWeight: 800, padding: 12, borderRadius: 12, fontSize: 13.5, marginTop: 6 }, children: saving ? "Enregistrement…" : t.saveChanges })] }));
 }
 /* ---------------- SEARCH ---------------- */
 function SearchView({ ctx }) {
@@ -1996,7 +2045,7 @@ function ChatThreadView({ ctx }) {
     if (!currentUser || !chatWith) {
         return _jsx("div", { style: { padding: 18, fontSize: 12.5, color: theme.muted }, children: t.noChats });
     }
-    return (_jsxs("div", { style: { display: "flex", flexDirection: "column", minHeight: "60vh" }, children: [_jsxs("div", { style: { padding: "14px 18px 10px", borderBottom: `1px solid ${theme.edge}`, display: "flex", alignItems: "center", gap: 8 }, children: [_jsx("div", { style: { width: 30, height: 30, borderRadius: "50%", background: `${theme.sunset}`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, color: "#fff" }, children: chatWith[0].toUpperCase() }), _jsx("span", { className: "lk-display", style: { fontWeight: 700, fontSize: 14.5 }, children: chatWith })] }), _jsxs("div", { style: { flex: 1, padding: 16, display: "flex", flexDirection: "column", gap: 8 }, children: [msgs.length === 0 && _jsx("div", { style: { fontSize: 12.5, color: theme.muted }, children: t.chatEmpty }), msgs.map((m, i) => (_jsx("div", { style: { alignSelf: m.from === currentUser ? "flex-end" : "flex-start", maxWidth: "75%" }, children: _jsx("div", { style: { background: m.from === currentUser ? theme.teal : theme.card, color: m.from === currentUser ? "#fff" : theme.cream, border: m.from === currentUser ? "none" : `1px solid ${theme.edge}`, borderRadius: 14, padding: "8px 12px", fontSize: 12.5 }, children: m.text }) }, i))), _jsx("div", { ref: bottomRef })] }), _jsxs("div", { style: { display: "flex", gap: 8, padding: 14, borderTop: `1px solid ${theme.edge}` }, children: [_jsx("input", { value: text, onChange: (e) => setText(e.target.value), placeholder: t.typeMessage, onKeyDown: (e) => { if (e.key === "Enter" && text.trim()) {
+    return (_jsxs("div", { style: { display: "flex", flexDirection: "column", minHeight: "60vh" }, children: [_jsxs("div", { style: { padding: "14px 18px 10px", borderBottom: `1px solid ${theme.edge}`, display: "flex", alignItems: "center", gap: 8 }, children: [_jsx(UserAvatar, { users: ctx.users, name: chatWith, size: 30, theme: theme }), _jsx("span", { className: "lk-display", style: { fontWeight: 700, fontSize: 14.5 }, children: chatWith })] }), _jsxs("div", { style: { flex: 1, padding: 16, display: "flex", flexDirection: "column", gap: 8 }, children: [msgs.length === 0 && _jsx("div", { style: { fontSize: 12.5, color: theme.muted }, children: t.chatEmpty }), msgs.map((m, i) => (_jsx("div", { style: { alignSelf: m.from === currentUser ? "flex-end" : "flex-start", maxWidth: "75%" }, children: _jsx("div", { style: { background: m.from === currentUser ? theme.teal : theme.card, color: m.from === currentUser ? "#fff" : theme.cream, border: m.from === currentUser ? "none" : `1px solid ${theme.edge}`, borderRadius: 14, padding: "8px 12px", fontSize: 12.5 }, children: m.text }) }, i))), _jsx("div", { ref: bottomRef })] }), _jsxs("div", { style: { display: "flex", gap: 8, padding: 14, borderTop: `1px solid ${theme.edge}` }, children: [_jsx("input", { value: text, onChange: (e) => setText(e.target.value), placeholder: t.typeMessage, onKeyDown: (e) => { if (e.key === "Enter" && text.trim()) {
                             ctx.sendMessage(chatWith, text.trim());
                             setText("");
                         } }, style: { flex: 1, background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: "9px 14px", color: theme.cream, fontSize: 12.5 } }), _jsx("button", { className: "lk-btn", onClick: () => { if (text.trim()) {
@@ -2264,7 +2313,7 @@ function ProfileView({ ctx }) {
     const stat = (n, label, tabKey) => (_jsxs("button", { className: "lk-btn", onClick: () => { if (!tabKey)
             return; ctx.setConnectionsTab(tabKey); ctx.setView("connections"); }, style: { background: "none", color: theme.cream, textAlign: "left", padding: 0 }, children: [_jsx("b", { style: { fontSize: 17 }, children: n.toLocaleString() }), _jsx("span", { style: { display: "block", fontSize: 12, color: theme.muted }, children: label })] }));
     const icons = { videos: Play, private: Lock, favorites: FolderHeart, collections: Heart };
-    return (_jsxs("div", { ref: pullRef, children: [busy && _jsx("div", { style: { position: "absolute", top: 60, left: 0, right: 0, zIndex: 6 }, children: _jsx(Dots, { color: "#fff" }) }), _jsxs("div", { style: { height: 180, position: "relative", background: u?.cover || theme.teal }, children: [!isOwn && _jsx("button", { className: "lk-btn", "aria-label": "Retour", onClick: ctx.goBack, style: { position: "absolute", left: 12, top: 12, background: "rgba(0,0,0,.45)", color: "#fff", borderRadius: "50%", padding: 8 }, children: _jsx(ArrowLeft, { size: 16 }) }), isOwn && _jsx("button", { className: "lk-btn", "aria-label": "Modifier le profil", onClick: () => ctx.setShowEditProfile(true), style: { position: "absolute", left: 12, top: 12, background: "rgba(0,0,0,.45)", color: "#fff", borderRadius: "50%", padding: 8 }, children: _jsx(Pencil, { size: 16 }) })] }), _jsxs("div", { style: { padding: "12px 16px" }, children: [_jsxs("div", { style: { display: "flex", justifyContent: "space-between", gap: 12 }, children: [_jsxs("div", { style: { minWidth: 0 }, children: [_jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6, fontSize: 22, fontWeight: 800 }, children: [u?.displayName || owner, u?.verified && _jsx(BadgeCheck, { size: 18, color: theme.teal })] }), _jsxs("div", { style: { fontSize: 12.5, color: theme.muted }, children: ["@", owner] }), _jsxs("div", { style: { display: "flex", gap: 24, marginTop: 14 }, children: [stat((u?.following || []).length, "Suivis", "following"), stat((u?.followers || []).length, "Followers", "followers"), stat(ownerVideos.reduce((a, v) => a + (v.likes || 0), 0), "J'aime")] })] }), avatarBox(owner, 84)] }), _jsx("div", { style: { fontSize: 13, marginTop: 14, whiteSpace: "pre-line" }, children: u?.bio || t.noBio }), !isOwn && _jsx("div", { style: { marginTop: 14 }, children: _jsx("button", { className: "lk-btn", onClick: () => ctx.toggleFollow(owner), style: { ...pill, background: theme.teal, color: "#fff" }, children: (ctx.users[cu]?.following || []).includes(owner) ? t.unfollow : t.follow }) })] }), _jsx("div", { style: { display: "flex", borderBottom: `1px solid ${theme.edge}` }, children: tabs.filter(([key]) => key !== "reposts").map(([key, label]) => {
+    return (_jsxs("div", { ref: pullRef, children: [busy && _jsx("div", { style: { position: "absolute", top: 60, left: 0, right: 0, zIndex: 6 }, children: _jsx(Dots, { color: "#fff" }) }), _jsxs("div", { style: { height: 180, position: "relative", background: coverBg(u?.cover || theme.teal) }, children: [!isOwn && _jsx("button", { className: "lk-btn", "aria-label": "Retour", onClick: ctx.goBack, style: { position: "absolute", left: 12, top: 12, background: "rgba(0,0,0,.45)", color: "#fff", borderRadius: "50%", padding: 8 }, children: _jsx(ArrowLeft, { size: 16 }) }), isOwn && _jsx("button", { className: "lk-btn", "aria-label": "Modifier le profil", onClick: () => ctx.setShowEditProfile(true), style: { position: "absolute", left: 12, top: 12, background: "rgba(0,0,0,.45)", color: "#fff", borderRadius: "50%", padding: 8 }, children: _jsx(Pencil, { size: 16 }) })] }), _jsxs("div", { style: { padding: "12px 16px" }, children: [_jsxs("div", { style: { display: "flex", justifyContent: "space-between", gap: 12 }, children: [_jsxs("div", { style: { minWidth: 0 }, children: [_jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6, fontSize: 22, fontWeight: 800 }, children: [u?.displayName || owner, u?.verified && _jsx(BadgeCheck, { size: 18, color: theme.teal })] }), _jsxs("div", { style: { fontSize: 12.5, color: theme.muted }, children: ["@", owner] }), _jsxs("div", { style: { display: "flex", gap: 24, marginTop: 14 }, children: [stat((u?.following || []).length, "Suivis", "following"), stat((u?.followers || []).length, "Followers", "followers"), stat(ownerVideos.reduce((a, v) => a + (v.likes || 0), 0), "J'aime")] })] }), avatarBox(owner, 84)] }), _jsx("div", { style: { fontSize: 13, marginTop: 14, whiteSpace: "pre-line" }, children: u?.bio || t.noBio }), !isOwn && _jsx("div", { style: { marginTop: 14 }, children: _jsx("button", { className: "lk-btn", onClick: () => ctx.toggleFollow(owner), style: { ...pill, background: theme.teal, color: "#fff" }, children: (ctx.users[cu]?.following || []).includes(owner) ? t.unfollow : t.follow }) })] }), _jsx("div", { style: { display: "flex", borderBottom: `1px solid ${theme.edge}` }, children: tabs.filter(([key]) => key !== "reposts").map(([key, label]) => {
                     const Icon = icons[key];
                     const on = ctx.profileTab === key;
                     return (_jsx("button", { className: "lk-btn", "aria-label": label, title: label, onClick: () => ctx.setProfileTab(key), style: { flex: 1, padding: "11px 0", background: "none", color: on ? theme.cream : theme.muted, borderBottom: on ? `2px solid ${theme.cream}` : "2px solid transparent" }, children: _jsx(Icon, { size: 20 }) }, key));
@@ -2410,6 +2459,10 @@ function AcademyView({ ctx }) {
             })] }));
 }
 /* ---------------- COMMUNITY ---------------- */
+function UserAvatar({ users, name, size = 30, theme }) {
+    const src = users?.[name]?.avatar;
+    return (_jsx("span", { style: { width: size, height: size, borderRadius: "50%", background: theme.teal, color: "#fff", display: "inline-flex", alignItems: "center", justifyContent: "center", overflow: "hidden", fontWeight: 800, fontSize: size * 0.42, flex: "none" }, children: src ? _jsx("img", { src: src, alt: "", style: { width: "100%", height: "100%", objectFit: "cover" } }) : String(name || "?")[0].toUpperCase() }));
+}
 function CommunityView({ ctx }) {
     const { t, theme } = ctx;
     return (_jsxs("div", { style: { padding: 18 }, children: [_jsx("div", { className: "lk-display", style: { fontSize: 17, fontWeight: 700, marginBottom: 14, textAlign: "center" }, children: t.communityTitle }), _jsxs("div", { style: { background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 16, padding: 16, minHeight: "60vh" }, children: [_jsx("div", { style: { fontSize: 11, color: theme.muted, fontWeight: 700, marginBottom: 8 }, children: t.communityRules }), _jsxs("ul", { style: { margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.8, color: theme.cream, marginBottom: 20 }, children: [_jsx("li", { children: t.rules1 }), _jsx("li", { children: t.rules2 }), _jsx("li", { children: t.rules3 }), _jsx("li", { children: t.rules4 })] })] })] }));
