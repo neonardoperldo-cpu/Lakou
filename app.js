@@ -827,6 +827,22 @@ export default function Lakou() {
     const persistWallets = useCallback(async (next) => { setWallets(next); await storageSet("lakou:wallets", next, true); }, []);
     const persistWithdrawals = useCallback(async (next) => { setWithdrawals(next); await storageSet("lakou:withdrawals", next, true); }, []);
     const persistPlatformSettings = useCallback(async (next) => { setPlatformSettings(next); await storageSet("lakou:platformSettings", next, true); }, []);
+    async function changeUsername(raw) {
+        const name = String(raw || "").trim().toLowerCase();
+        try {
+            await sbFetch("/rest/v1/rpc/change_username", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ p_name: name }) });
+            const { names } = await syncFromServer();
+            const me = names[sbSession.user.id];
+            if (me)
+                setCurrentUser(me);
+            showToast("Nom d'utilisateur changé ✓");
+            return true;
+        }
+        catch (e) {
+            showToast(e.message);
+            return false;
+        }
+    }
     const hues = ["#17141F", "#1E1420", "#13141F", "#1B1220"];
     async function syncFromServer() {
         const [profiles, clips, likes, comments, follows] = await Promise.all([
@@ -1524,7 +1540,7 @@ export default function Lakou() {
     const activeStories = stories.filter((s) => s.expiresAt > Date.now());
     const myChatIds = currentUser ? Object.keys(chats).filter((id) => id.split("|").includes(currentUser)) : [];
     const ctx = {
-        goBack,
+        goBack, changeUsername,
         reloadData,
         lang, setLang, t, theme, themeMode, setThemeMode, videos, users, userOrder, collections, reports, academyProgress,
         currentUser, setCurrentUser, showToast, persistUsers, registerView, toggleLike, registerShare, addComment, toggleFollow,
@@ -1662,6 +1678,18 @@ function friendly(data, status) {
         return "Confirme d'abord ton e-mail, puis reconnecte-toi.";
     if (/database error saving/i.test(m))
         return "Ce nom d'utilisateur est déjà pris ou n'est pas valide.";
+    if (m === "username_taken")
+        return "Ce nom d'utilisateur est déjà pris.";
+    if (m === "invalid_username")
+        return "Nom invalide : 3 à 20 lettres minuscules, chiffres, point ou tiret bas.";
+    if (m === "reserved_username")
+        return "Ce nom est réservé. Choisis-en un autre.";
+    if (m === "too_soon")
+        return "Tu peux changer ton nom une fois tous les 14 jours.";
+    if (m === "not_authenticated")
+        return "Connecte-toi d'abord.";
+    if (/reserved_username/i.test(m))
+        return "Ce nom est réservé. Choisis-en un autre.";
     if (/rate limit|too many/i.test(m))
         return "Trop d'essais. Attends quelques minutes.";
     if (/duplicate key/i.test(m))
@@ -2491,6 +2519,13 @@ function MoreHubView({ ctx }) {
     ];
     return _jsxs("div", { style: { padding: "18px 8px", height: "100%", boxSizing: "border-box", display: "flex", flexDirection: "column", overflowY: "auto" }, children: [_jsx("div", { style: { background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 15, overflow: "hidden" }, children: items.map(([label, Icon, onClick], i) => _jsxs("button", { className: "lk-btn", onClick: onClick, style: { width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "13px 8px", background: "none", color: theme.cream, borderBottom: i < items.length - 1 ? `1px solid ${theme.edge}` : "none", textAlign: "left", fontSize: 12.5 }, children: [_jsx(Icon, { size: 16, color: theme.muted }), _jsx("span", { style: { flex: 1 }, children: label }), _jsx(ChevronRight, { size: 15, color: theme.muted })] }, label)) }), currentUser && _jsx("button", { className: "lk-btn", onClick: () => { ctx.setView("feed"); ctx.setCurrentUser?.(null); }, style: { width: "100%", marginTop: "auto", background: "none", border: `1px solid ${theme.sunset}66`, color: theme.sunset, borderRadius: 12, padding: 11, fontWeight: 800 }, children: "D\u00E9connexion" })] });
 }
+function ChangeUsername({ ctx }) {
+    const { theme } = ctx;
+    const [value, setValue] = useState("");
+    const [busy, setBusy] = useState(false);
+    return (_jsxs("div", { style: { marginTop: 14 }, children: [_jsx("div", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: "Changer le nom d'utilisateur" }), _jsxs("div", { style: { display: "flex", gap: 8, marginTop: 6 }, children: [_jsx("input", { "aria-label": "Nouveau nom d'utilisateur", autoCapitalize: "none", value: value, onChange: (e) => setValue(e.target.value), placeholder: "nouveau_nom", style: { flex: 1, minWidth: 0, background: theme.bg, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 9, color: theme.cream, fontSize: 13 } }), _jsx("button", { className: "lk-btn", disabled: busy || !value.trim(), onClick: async () => { setBusy(true); const ok = await ctx.changeUsername(value); setBusy(false); if (ok)
+                            setValue(""); }, style: { background: theme.teal, color: "#fff", borderRadius: 10, padding: "0 14px", fontWeight: 800, fontSize: 12.5 }, children: busy ? "…" : "Changer" })] }), _jsx("div", { style: { fontSize: 11, color: theme.muted, marginTop: 5 }, children: "Un changement tous les 14 jours. Le nom affich\u00E9 reste s\u00E9par\u00E9 et peut \u00EAtre partag\u00E9." })] }));
+}
 function SettingsView({ ctx }) {
     const { theme, lang, t, currentUser, users } = ctx;
     const u = currentUser ? users[currentUser] : null;
@@ -2498,7 +2533,7 @@ function SettingsView({ ctx }) {
                 ["Appareils connectés", _jsxs(_Fragment, { children: ["Cet appareil : ", /Android/i.test(navigator.userAgent) ? "téléphone Android" : /iPhone|iPad/i.test(navigator.userAgent) ? "iPhone / iPad" : "ordinateur", ". La liste des autres appareils demande un serveur."] })],
                 ["Règlement de la communauté", _jsx(_Fragment, { children: "Respecte les autres. Pas de harc\u00E8lement, de haine, de violence ni de contenu sexuel. Ne publie que des vid\u00E9os que tu as le droit d'utiliser. Signale tout contenu qui enfreint ces r\u00E8gles." })],
                 ["Support", _jsx(_Fragment, { children: "Le support n'est pas encore en service. Pour un contenu probl\u00E9matique, utilise \u00AB Signaler \u00BB sur la vid\u00E9o." })],
-            ].map(([title, body]) => (_jsxs("details", { style: { background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 13, padding: 12, marginTop: 10 }, children: [_jsx("summary", { style: { fontWeight: 800, fontSize: 12.5, cursor: "pointer" }, children: title }), _jsx("div", { style: { fontSize: 12, color: theme.muted, marginTop: 8, lineHeight: 1.5 }, children: body })] }, title))), _jsxs("details", { style: { background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 13, padding: 12, marginTop: 10 }, children: [_jsx("summary", { style: { fontWeight: 800, fontSize: 12.5, cursor: "pointer" }, children: "Langue" }), ["fr", "en", "es", "pt", "ht"].filter((l) => LANGS.includes(l)).map((l) => (_jsxs("button", { className: "lk-btn", onClick: () => ctx.setLang(l), style: { display: "flex", justifyContent: "space-between", width: "100%", background: "none", color: lang === l ? theme.gold : theme.cream, padding: "10px 0 0", fontSize: 13, fontWeight: 700 }, children: [_jsx("span", { children: LANG_NAMES[l] }), lang === l && _jsx("span", { children: "\u2713" })] }, l)))] }), _jsx("div", { style: { marginTop: 28 }, children: u && _jsxs("details", { style: { background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 13, padding: 12, marginBottom: 10 }, children: [_jsx("summary", { style: { fontWeight: 800, fontSize: 12.5, cursor: "pointer" }, children: "Informations du compte" }), [["Nom", u.displayName || currentUser], ["Nom d'utilisateur", "@" + currentUser], ["E-mail", u.email || "Non renseigné"], ["Bio", u.bio || "Aucune"]].map(([k, val]) => (_jsxs("div", { style: { display: "flex", justifyContent: "space-between", gap: 12, fontSize: 12, marginTop: 10 }, children: [_jsx("span", { style: { color: theme.muted }, children: k }), _jsx("span", { style: { textAlign: "right", overflowWrap: "anywhere" }, children: val })] }, k))), _jsx("button", { className: "lk-btn", onClick: () => { ctx.setView("profile"); ctx.setShowEditProfile(true); }, style: { width: "100%", marginTop: 12, background: theme.teal, color: "#fff", borderRadius: 10, padding: 9, fontWeight: 800 }, children: "Modifier le profil" })] }) })] });
+            ].map(([title, body]) => (_jsxs("details", { style: { background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 13, padding: 12, marginTop: 10 }, children: [_jsx("summary", { style: { fontWeight: 800, fontSize: 12.5, cursor: "pointer" }, children: title }), _jsx("div", { style: { fontSize: 12, color: theme.muted, marginTop: 8, lineHeight: 1.5 }, children: body })] }, title))), _jsxs("details", { style: { background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 13, padding: 12, marginTop: 10 }, children: [_jsx("summary", { style: { fontWeight: 800, fontSize: 12.5, cursor: "pointer" }, children: "Langue" }), ["fr", "en", "es", "pt", "ht"].filter((l) => LANGS.includes(l)).map((l) => (_jsxs("button", { className: "lk-btn", onClick: () => ctx.setLang(l), style: { display: "flex", justifyContent: "space-between", width: "100%", background: "none", color: lang === l ? theme.gold : theme.cream, padding: "10px 0 0", fontSize: 13, fontWeight: 700 }, children: [_jsx("span", { children: LANG_NAMES[l] }), lang === l && _jsx("span", { children: "\u2713" })] }, l)))] }), _jsx("div", { style: { marginTop: 28 }, children: u && _jsxs("details", { style: { background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 13, padding: 12, marginBottom: 10 }, children: [_jsx("summary", { style: { fontWeight: 800, fontSize: 12.5, cursor: "pointer" }, children: "Informations du compte" }), [["Nom", u.displayName || currentUser], ["Nom d'utilisateur", "@" + currentUser], ["E-mail", u.email || "Non renseigné"], ["Bio", u.bio || "Aucune"]].map(([k, val]) => (_jsxs("div", { style: { display: "flex", justifyContent: "space-between", gap: 12, fontSize: 12, marginTop: 10 }, children: [_jsx("span", { style: { color: theme.muted }, children: k }), _jsx("span", { style: { textAlign: "right", overflowWrap: "anywhere" }, children: val })] }, k))), sbSession && _jsx(ChangeUsername, { ctx: ctx }), _jsx("button", { className: "lk-btn", onClick: () => { ctx.setView("profile"); ctx.setShowEditProfile(true); }, style: { width: "100%", marginTop: 12, background: theme.teal, color: "#fff", borderRadius: 10, padding: 9, fontWeight: 800 }, children: "Modifier le profil" })] }) })] });
 }
 function ConnectionsView({ ctx }) {
     const { theme, users, currentUser } = ctx;
@@ -2553,6 +2588,23 @@ function AuthView({ ctx, authMode, setAuthMode, authForm, setAuthForm, authError
     const [screen, setScreen] = useState(authStart === "email" ? "email" : "select"); // select | email | phone | forgot
     const [showGoogle, setShowGoogle] = useState(authStart === "google");
     const [googleOn, setGoogleOn] = useState(false);
+    const [nameInfo, setNameInfo] = useState(""); // "", "ok", "taken", "invalid"
+    useEffect(() => {
+        const name = String(authForm.username || "").trim().toLowerCase();
+        if (authMode !== "signup" || !name || !sbOnline) {
+            setNameInfo("");
+            return;
+        }
+        if (!/^[a-z0-9._]{3,20}$/.test(name)) {
+            setNameInfo("invalid");
+            return;
+        }
+        const id = setTimeout(() => {
+            sbFetch("/rest/v1/rpc/username_available", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ p_name: name }) })
+                .then((ok) => setNameInfo(ok ? "ok" : "taken")).catch(() => setNameInfo(""));
+        }, 450);
+        return () => clearTimeout(id);
+    }, [authForm.username, authMode]);
     useEffect(() => {
         fetch(SB_URL + "/auth/v1/settings", { headers: { apikey: SB_KEY } }).then((r) => r.json()).then((d) => setGoogleOn(Boolean(d?.external?.google))).catch(() => { });
     }, []);
@@ -2626,7 +2678,7 @@ function AuthView({ ctx, authMode, setAuthMode, authForm, setAuthForm, authError
         };
         return (_jsxs("div", { style: { padding: 24 }, children: [_jsx("div", { className: "lk-display", style: { fontSize: 20, fontWeight: 700, marginBottom: 6 }, children: "Mot de passe oubli\u00E9" }), forgotStage === "sent" ? (_jsx("div", { style: { fontSize: 13, color: theme.cream, lineHeight: 1.6 }, children: "Si cet e-mail a un compte, un lien vient d'\u00EAtre envoy\u00E9. Ouvre-le depuis ton t\u00E9l\u00E9phone pour choisir un nouveau mot de passe. Pense \u00E0 regarder dans les courriers ind\u00E9sirables." })) : (_jsxs("form", { onSubmit: send, children: [_jsx("div", { style: { fontSize: 12.5, color: theme.muted, marginBottom: 16 }, children: "Entre l'e-mail de ton compte. Tu recevras un lien pour choisir un nouveau mot de passe." }), _jsx("input", { type: "email", autoComplete: "email", "aria-label": "E-mail", value: forgotUser, onChange: (e) => setForgotUser(e.target.value), style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 10, color: theme.cream, marginBottom: 10, fontSize: 13.5 } }), forgotError && _jsx("div", { style: { color: theme.sunset, fontSize: 12, marginBottom: 10 }, children: forgotError }), _jsx("button", { type: "submit", className: "lk-btn", style: { width: "100%", background: theme.teal, color: "#fff", fontWeight: 700, padding: 12, borderRadius: 12, fontSize: 13.5 }, children: "Envoyer le lien" })] })), _jsx("button", { className: "lk-btn", onClick: () => { setScreen("email"); setForgotStage("enter"); setForgotError(""); }, style: { background: "none", color: theme.gold, fontSize: 12.5, fontWeight: 700, marginTop: 18 }, children: "Retour \u00E0 la connexion" })] }));
     }
-    return (_jsxs("div", { style: { padding: 24 }, children: [_jsx("div", { className: "lk-display", style: { fontSize: 20, fontWeight: 700, marginBottom: 4 }, children: authMode === "login" ? t.welcomeBack : t.joinNow }), _jsx("div", { style: { fontSize: 12.5, color: theme.muted, marginBottom: 20 }, children: t.tagline }), _jsxs("form", { onSubmit: onSubmit, children: [_jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: "E-mail" }), _jsx("input", { type: "email", autoComplete: "email", value: authForm.email, onChange: (e) => setAuthForm({ ...authForm, email: e.target.value }), style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 10, color: theme.cream, margin: "6px 0 14px", fontSize: 13.5 } }), authMode === "signup" && _jsxs(_Fragment, { children: [_jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: t.username }), _jsx("input", { autoCapitalize: "none", value: authForm.username, onChange: (e) => setAuthForm({ ...authForm, username: e.target.value }), style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 10, color: theme.cream, margin: "6px 0 14px", fontSize: 13.5 } })] }), _jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: t.password }), _jsx("input", { type: "password", value: authForm.password, onChange: (e) => setAuthForm({ ...authForm, password: e.target.value }), style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 10, color: theme.cream, margin: "6px 0 8px", fontSize: 13.5 } }), authError && _jsx("div", { style: { color: theme.sunset, fontSize: 12, marginBottom: 10 }, children: authError }), authMode === "login" && (_jsx("div", { style: { textAlign: "right", marginBottom: 8 }, children: _jsx("button", { type: "button", className: "lk-btn", onClick: () => setScreen("forgot"), style: { background: "none", color: theme.gold, fontSize: 12, fontWeight: 700 }, children: "Mot de passe oubli\u00E9 ?" }) })), _jsx("button", { type: "submit", className: "lk-btn", style: { width: "100%", background: theme.teal, color: "#fff", fontWeight: 700, padding: 12, borderRadius: 12, marginTop: 8, fontSize: 13.5 }, children: authMode === "login" ? t.login : t.signup })] }), _jsxs("div", { style: { textAlign: "center", marginTop: 16, fontSize: 12.5, color: theme.muted }, children: [authMode === "login" ? t.needAccount : t.haveAccount, " ", _jsx("button", { className: "lk-btn", onClick: () => setAuthMode(authMode === "login" ? "signup" : "login"), style: { background: "none", color: theme.gold, fontWeight: 700 }, children: authMode === "login" ? t.signup : t.login })] })] }));
+    return (_jsxs("div", { style: { padding: 24 }, children: [_jsx("div", { className: "lk-display", style: { fontSize: 20, fontWeight: 700, marginBottom: 4 }, children: authMode === "login" ? t.welcomeBack : t.joinNow }), _jsx("div", { style: { fontSize: 12.5, color: theme.muted, marginBottom: 20 }, children: t.tagline }), _jsxs("form", { onSubmit: onSubmit, children: [_jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: "E-mail" }), _jsx("input", { type: "email", autoComplete: "email", value: authForm.email, onChange: (e) => setAuthForm({ ...authForm, email: e.target.value }), style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 10, color: theme.cream, margin: "6px 0 14px", fontSize: 13.5 } }), authMode === "signup" && _jsxs(_Fragment, { children: [_jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: t.username }), _jsx("input", { autoCapitalize: "none", value: authForm.username, onChange: (e) => setAuthForm({ ...authForm, username: e.target.value }), style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 10, color: theme.cream, margin: "6px 0 6px", fontSize: 13.5 } }), _jsx("div", { style: { fontSize: 11.5, minHeight: 16, marginBottom: 12, color: nameInfo === "ok" ? theme.gold : nameInfo ? theme.sunset : theme.muted }, children: nameInfo === "ok" ? "Ce nom est disponible ✓" : nameInfo === "taken" ? "Ce nom est déjà pris." : nameInfo === "invalid" ? "3 à 20 lettres minuscules, chiffres, point ou tiret bas." : "Ton nom unique, par exemple @jhony." })] }), _jsx("label", { style: { fontSize: 11, color: theme.muted, fontWeight: 700 }, children: t.password }), _jsx("input", { type: "password", value: authForm.password, onChange: (e) => setAuthForm({ ...authForm, password: e.target.value }), style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 10, color: theme.cream, margin: "6px 0 8px", fontSize: 13.5 } }), authError && _jsx("div", { style: { color: theme.sunset, fontSize: 12, marginBottom: 10 }, children: authError }), authMode === "login" && (_jsx("div", { style: { textAlign: "right", marginBottom: 8 }, children: _jsx("button", { type: "button", className: "lk-btn", onClick: () => setScreen("forgot"), style: { background: "none", color: theme.gold, fontSize: 12, fontWeight: 700 }, children: "Mot de passe oubli\u00E9 ?" }) })), _jsx("button", { type: "submit", className: "lk-btn", style: { width: "100%", background: theme.teal, color: "#fff", fontWeight: 700, padding: 12, borderRadius: 12, marginTop: 8, fontSize: 13.5 }, children: authMode === "login" ? t.login : t.signup })] }), _jsxs("div", { style: { textAlign: "center", marginTop: 16, fontSize: 12.5, color: theme.muted }, children: [authMode === "login" ? t.needAccount : t.haveAccount, " ", _jsx("button", { className: "lk-btn", onClick: () => setAuthMode(authMode === "login" ? "signup" : "login"), style: { background: "none", color: theme.gold, fontWeight: 700 }, children: authMode === "login" ? t.signup : t.login })] })] }));
 }
 const INTEREST_ICONS = { sport: Dumbbell, motivation: Flame, music: Music, humor: Laugh, tech: Cpu, education: GraduationCap };
 function OnboardingView({ ctx }) {
