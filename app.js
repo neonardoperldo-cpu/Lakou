@@ -1318,9 +1318,20 @@ export default function Lakou() {
         showToast("Publié sur cet appareil ✓");
         setView("feed");
     }
+    // Vues des vidéos du serveur : comptées par la base (voir recordView). Ici, seulement les vidéos locales.
+    async function recordView(id, watched, duration) {
+        if (!isUuid(id) || !sbSession || !sbOnline)
+            return;
+        try {
+            const counted = await sbFetch("/rest/v1/rpc/record_view", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ p_clip: id, p_watch: Number(watched.toFixed(2)), p_duration: Number(duration.toFixed(2)) }) });
+            if (counted === true)
+                setVideos((prev) => prev.map((v) => (v.id === id ? { ...v, views: (v.views || 0) + 1 } : v)));
+        }
+        catch (e) { }
+    }
     function registerView(id) {
-        if (isUuid(id) && sbSession)
-            sbFetch("/rest/v1/rpc/add_view", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ p_clip: id }) }).catch(() => { });
+        if (isUuid(id))
+            return;
         setVideos((prev) => {
             const next = prev.map((v) => (v.id === id ? { ...v, views: v.views + 1 } : v));
             storageSet("lakou:videos", next, true);
@@ -1540,7 +1551,7 @@ export default function Lakou() {
     const activeStories = stories.filter((s) => s.expiresAt > Date.now());
     const myChatIds = currentUser ? Object.keys(chats).filter((id) => id.split("|").includes(currentUser)) : [];
     const ctx = {
-        goBack, changeUsername,
+        goBack, changeUsername, recordView,
         reloadData,
         lang, setLang, t, theme, themeMode, setThemeMode, videos, users, userOrder, collections, reports, academyProgress,
         currentUser, setCurrentUser, showToast, persistUsers, registerView, toggleLike, registerShare, addComment, toggleFollow,
@@ -1902,6 +1913,40 @@ function Slide({ ctx, v, active, muted, setMuted, slideRef, following, onLike, o
     const avatar = ctx.users[v.owner]?.avatar;
     const isLocal = /^(local|sb)-/.test(String(v.id)); // pas encore de likes/commentaires serveur
     const liked = isLocal ? Boolean(v.liked) : (v.likedBy || []).includes(ctx.currentUser);
+    // Temps réellement regardé : cumulé tant que la vidéo joue, envoyé quand on quitte la vidéo
+    const watch = useRef({ sum: 0, last: null });
+    useEffect(() => {
+        const el = videoRef.current;
+        if (!el || !active || !isUuid(v.id))
+            return;
+        watch.current = { sum: 0, last: null };
+        const onTime = () => {
+            const w = watch.current, t = el.currentTime;
+            if (el.paused) {
+                w.last = null;
+                return;
+            }
+            if (w.last !== null) {
+                let d = t - w.last;
+                if (d < -0.5)
+                    d = (el.duration || 0) - w.last + t; // la vidéo a bouclé
+                if (d > 0 && d < 2)
+                    w.sum += d;
+            }
+            w.last = t;
+        };
+        const flush = () => {
+            const sum = watch.current.sum;
+            watch.current = { sum: 0, last: null };
+            if (sum >= 0.5 && Number.isFinite(el.duration) && el.duration > 0)
+                ctx.recordView(v.id, sum, el.duration);
+        };
+        const onHide = () => { if (document.visibilityState === "hidden")
+            flush(); };
+        el.addEventListener("timeupdate", onTime);
+        document.addEventListener("visibilitychange", onHide);
+        return () => { el.removeEventListener("timeupdate", onTime); document.removeEventListener("visibilitychange", onHide); flush(); };
+    }, [active, v.id]);
     useEffect(() => { setPaused(false); if (!active && videoRef.current)
         videoRef.current.currentTime = 0; }, [active]);
     useEffect(() => {
