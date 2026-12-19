@@ -731,7 +731,10 @@ export default function Lakou() {
     }, []);
     const [splashDone, setSplashDone] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    const [feedRank, setFeedRank] = useState(null); // classement venu du serveur : [{ id, reason }]
+    const feedSeed = useRef(0);
     async function reloadData() {
+        feedSeed.current = Date.now() % 100000; // nouveau tirage à chaque actualisation
         if (sbOnline) {
             try {
                 await syncFromServer();
@@ -869,6 +872,13 @@ export default function Lakou() {
         setUsers(nextUsers);
         setUserOrder(Object.keys(nextUsers));
         setVideos(nextVideos);
+        try {
+            const rank = await sbFetch("/rest/v1/rpc/get_feed", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ p_limit: 50, p_offset: 0, p_seed: feedSeed.current }) });
+            setFeedRank(Array.isArray(rank) ? rank.map((r) => ({ id: r.id, reason: r.reason })) : null);
+        }
+        catch (e) {
+            setFeedRank(null);
+        } // sans classement, on garde l'ordre normal
         return { names };
     }
     // au démarrage : retrouver la session, puis charger les données du serveur
@@ -1258,6 +1268,10 @@ export default function Lakou() {
         return true;
     }
     function completeOnboarding(interests, chosenLang) {
+        if (sbSession && Array.isArray(interests)) {
+            const words = { sport: "sport", motivation: "motivation", music: "musique", humor: "humour", tech: "tech", education: "education" };
+            sbFetch(`/rest/v1/profiles?id=eq.${sbSession.user.id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ interests: interests.map((k) => words[k] || String(k).toLowerCase()).slice(0, 10) }) }).catch(() => { });
+        }
         if (onboardingUser && users[onboardingUser]) {
             persistUsers({ ...users, [onboardingUser]: { ...users[onboardingUser], interests: interests || [] } });
         }
@@ -1370,6 +1384,8 @@ export default function Lakou() {
             pushNotification(vid.owner, { type: "like", from: currentUser, videoId: id });
     }
     function registerShare(id) {
+        if (isUuid(id) && sbSession)
+            sbFetch("/rest/v1/clip_shares?on_conflict=user_id,clip_id", { method: "POST", headers: { "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify({ clip_id: id }) }).catch(() => { });
         setVideos((prev) => {
             const next = prev.map((v) => (v.id === id ? { ...v, shares: (v.shares || 0) + 1 } : v));
             storageSet("lakou:videos", next, true);
@@ -1551,7 +1567,7 @@ export default function Lakou() {
     const activeStories = stories.filter((s) => s.expiresAt > Date.now());
     const myChatIds = currentUser ? Object.keys(chats).filter((id) => id.split("|").includes(currentUser)) : [];
     const ctx = {
-        goBack, changeUsername, recordView,
+        feedRank, goBack, changeUsername, recordView,
         reloadData,
         lang, setLang, t, theme, themeMode, setThemeMode, videos, users, userOrder, collections, reports, academyProgress,
         currentUser, setCurrentUser, showToast, persistUsers, registerView, toggleLike, registerShare, addComment, toggleFollow,
@@ -1843,9 +1859,20 @@ function FeedView({ ctx }) {
     useEffect(() => { if (SB_ON)
         sbList().then(setRemote).catch((e) => ctx.showToast(e.message)); }, []);
     const following = (ctx.currentUser && ctx.users[ctx.currentUser]?.following) || [];
-    const base = tab === "following" ? videos.filter((v) => following.includes(v.owner)) : [...local, ...remote, ...videos];
-    const [seed, setSeed] = useState(0); // 0 = ordre normal, sinon ordre mélangé
-    const list = seed ? [...base].sort((a, b) => mix(a.id, seed) - mix(b.id, seed)) : base;
+    const [hiddenIds, setHiddenIds] = useState([]);
+    const byId = new Map(videos.map((v) => [v.id, v]));
+    const ranked = ctx.feedRank ? ctx.feedRank.map((r) => byId.get(r.id)).filter(Boolean) : null;
+    const reasons = new Map((ctx.feedRank || []).map((r) => [r.id, r.reason]));
+    const forYou = ranked ? [...local, ...ranked] : [...local, ...remote, ...videos];
+    const base = (tab === "following" ? videos.filter((v) => following.includes(v.owner)) : forYou).filter((v) => !hiddenIds.includes(v.id));
+    const [seed, setSeed] = useState(0); // 0 = ordre normal, sinon ordre mélangé (seulement sans classement serveur)
+    const list = seed && !ranked ? [...base].sort((a, b) => mix(a.id, seed) - mix(b.id, seed)) : base;
+    const hideVideo = (id) => {
+        setHiddenIds((prev) => [...prev, id]);
+        if (isUuid(id) && sbSession)
+            sbFetch("/rest/v1/clip_feedback", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ clip_id: id, kind: "not_interested" }) }).catch((e) => ctx.showToast(e.message));
+        ctx.showToast("Compris. On t'en montrera moins.");
+    };
     const scroller = useRef(null);
     const [busy, refresh] = usePull(scroller, async () => {
         await ctx.reloadData();
@@ -1899,10 +1926,10 @@ function FeedView({ ctx }) {
                         else if (String(v.id).startsWith("sb-"))
                             setRemote(flip);
                         else
-                            ctx.toggleLike(v.id, onlyAdd); }, onComments: () => setCommentsFor(v.id), onWhy: () => setWhyFor(v.id), onReport: () => setReportFor(v.id) }, v.id)))] }), whyFor && (_jsx(Modal, { theme: theme, onClose: () => setWhyFor(null), title: t.whyTitle, children: _jsxs("ul", { style: { margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.7, color: theme.cream }, children: [_jsx("li", { children: t.whyInterest }), _jsx("li", { children: t.whyLang }), _jsx("li", { children: t.whyHistory }), _jsx("li", { children: t.whyEngagement })] }) })), commentsFor && commentVideo && (_jsxs(Modal, { theme: theme, onClose: () => setCommentsFor(null), title: (commentVideo.commentsArr || []).length + " " + t.comments, children: [_jsxs("div", { style: { maxHeight: 240, overflowY: "auto", marginBottom: 12 }, children: [(commentVideo.commentsArr || []).length === 0 && _jsx("div", { style: { fontSize: 12.5, color: theme.muted }, children: "\u2014" }), (commentVideo.commentsArr || []).map((c, i) => (_jsxs("div", { style: { padding: "7px 0", borderBottom: `1px solid ${theme.edge}`, display: "flex", gap: 9 }, children: [_jsx(UserAvatar, { users: ctx.users, name: c.author, size: 28, theme: theme }), _jsxs("div", { style: { minWidth: 0 }, children: [_jsx("span", { style: { fontWeight: 700, fontSize: 12 }, children: c.author }), _jsx("div", { style: { fontSize: 12.5, color: theme.cream, overflowWrap: "anywhere" }, children: c.text })] })] }, i)))] }), _jsxs("div", { style: { display: "flex", gap: 8 }, children: [_jsx("input", { value: commentText, onChange: (e) => setCommentText(e.target.value), placeholder: t.addComment, style: { flex: 1, background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 9, color: theme.cream, fontSize: 12.5 } }), _jsx("button", { className: "lk-btn", onClick: () => { if (!commentText.trim())
+                            ctx.toggleLike(v.id, onlyAdd); }, onComments: () => setCommentsFor(v.id), onHide: () => hideVideo(v.id), onWhy: () => setWhyFor(v.id), onReport: () => setReportFor(v.id) }, v.id)))] }), whyFor && (_jsx(Modal, { theme: theme, onClose: () => setWhyFor(null), title: t.whyTitle, children: _jsxs("div", { style: { fontSize: 13, lineHeight: 1.7, color: theme.cream }, children: [{ "nouveau": "C'est une vidéo récente.", "qualité": "Les gens la regardent jusqu'au bout.", "populaire": "Elle plaît à beaucoup de monde.", "abonnement": "Tu suis ce créateur.", "intérêt": "Elle ressemble à ce que tu aimes et à tes centres d'intérêt.", "affinité": "Tu as aimé d'autres vidéos de ce créateur.", "nouveau créateur": "Nous aidons les nouveaux créateurs à se faire connaître.", "découverte": "Cette vidéo a besoin d'être découverte." }[reasons.get(whyFor)] || "Cette vidéo est dans l'ordre normal du fil.", _jsx("div", { style: { color: theme.muted, fontSize: 12, marginTop: 8 }, children: "Tu peux choisir \u00AB Pas int\u00E9ress\u00E9 \u00BB dans le menu de la vid\u00E9o pour en voir moins." })] }) })), commentsFor && commentVideo && (_jsxs(Modal, { theme: theme, onClose: () => setCommentsFor(null), title: (commentVideo.commentsArr || []).length + " " + t.comments, children: [_jsxs("div", { style: { maxHeight: 240, overflowY: "auto", marginBottom: 12 }, children: [(commentVideo.commentsArr || []).length === 0 && _jsx("div", { style: { fontSize: 12.5, color: theme.muted }, children: "\u2014" }), (commentVideo.commentsArr || []).map((c, i) => (_jsxs("div", { style: { padding: "7px 0", borderBottom: `1px solid ${theme.edge}`, display: "flex", gap: 9 }, children: [_jsx(UserAvatar, { users: ctx.users, name: c.author, size: 28, theme: theme }), _jsxs("div", { style: { minWidth: 0 }, children: [_jsx("span", { style: { fontWeight: 700, fontSize: 12 }, children: c.author }), _jsx("div", { style: { fontSize: 12.5, color: theme.cream, overflowWrap: "anywhere" }, children: c.text })] })] }, i)))] }), _jsxs("div", { style: { display: "flex", gap: 8 }, children: [_jsx("input", { value: commentText, onChange: (e) => setCommentText(e.target.value), placeholder: t.addComment, style: { flex: 1, background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 10, padding: 9, color: theme.cream, fontSize: 12.5 } }), _jsx("button", { className: "lk-btn", onClick: () => { if (!commentText.trim())
                                     return; ctx.addComment(commentsFor, commentText.trim()); setCommentText(""); }, style: { background: theme.teal, color: "#fff", fontWeight: 700, borderRadius: 10, padding: "0 14px", fontSize: 12.5 }, children: t.send })] })] })), reportFor && (_jsx(ReportModal, { theme: theme, t: t, onClose: () => setReportFor(null), onSubmit: (reason) => { const vid = videos.find((v) => v.id === reportFor); ctx.submitReport("content", reportFor, vid?.owner, reason); setReportFor(null); } }))] }));
 }
-function Slide({ ctx, v, active, muted, setMuted, slideRef, following, onLike, onComments, onWhy, onReport }) {
+function Slide({ ctx, v, active, muted, setMuted, slideRef, following, onLike, onComments, onWhy, onReport, onHide }) {
     const { t, theme } = ctx;
     const videoRef = useRef(null);
     const tapTimer = useRef(null);
@@ -1982,7 +2009,7 @@ function Slide({ ctx, v, active, muted, setMuted, slideRef, following, onLike, o
                                 }
                                 catch (e) { } ctx.showToast(t.linkCopied); }, "Partager"],
                             !isLocal && [MoreVertical, "", () => setMore((x) => !x), "Plus"],
-                        ].filter(Boolean).map(([Icon, count, action, label]) => (_jsxs("button", { className: "lk-btn", "aria-label": label, onClick: action, "aria-pressed": Icon === Heart ? liked : undefined, style: { background: "none", color: Icon === Heart && liked ? theme.sunset : "#fff", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, fontSize: 11, fontWeight: 700, padding: 0 }, children: [_jsx(Icon, { size: 29, fill: Icon === Heart || (Icon === FolderHeart && saved) ? "currentColor" : "none" }), count !== "" && _jsx("span", { children: count })] }, label))), more && (_jsxs("div", { style: { position: "absolute", right: 40, bottom: 0, background: "rgba(0,0,0,.8)", borderRadius: 10, padding: 6, display: "flex", gap: 6 }, children: [_jsx(IconBtn, { theme: theme, onClick: onWhy, children: _jsx(Info, { size: 18 }) }), _jsx(IconBtn, { theme: theme, onClick: onReport, children: _jsx(Flag, { size: 17 }) })] }))] })] }) }));
+                        ].filter(Boolean).map(([Icon, count, action, label]) => (_jsxs("button", { className: "lk-btn", "aria-label": label, onClick: action, "aria-pressed": Icon === Heart ? liked : undefined, style: { background: "none", color: Icon === Heart && liked ? theme.sunset : "#fff", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, fontSize: 11, fontWeight: 700, padding: 0 }, children: [_jsx(Icon, { size: 29, fill: Icon === Heart || (Icon === FolderHeart && saved) ? "currentColor" : "none" }), count !== "" && _jsx("span", { children: count })] }, label))), more && (_jsxs("div", { style: { position: "absolute", right: 40, bottom: 0, background: "rgba(0,0,0,.8)", borderRadius: 10, padding: 6, display: "flex", gap: 6 }, children: [_jsx("button", { className: "lk-btn", onClick: () => { setMore(false); onHide?.(); }, style: { background: "none", color: "#fff", fontSize: 12, fontWeight: 700, padding: "0 6px" }, children: "Pas int\u00E9ress\u00E9" }), _jsx(IconBtn, { theme: theme, onClick: onWhy, children: _jsx(Info, { size: 18 }) }), _jsx(IconBtn, { theme: theme, onClick: onReport, children: _jsx(Flag, { size: 17 }) })] }))] })] }) }));
 }
 function IconBtn({ theme, onClick, children }) {
     return (_jsx("button", { className: "lk-btn", onClick: onClick, style: { background: "rgba(8,16,25,0.55)", border: `1px solid ${theme.edge}`, borderRadius: "50%", width: 40, height: 40, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff" }, children: children }));
