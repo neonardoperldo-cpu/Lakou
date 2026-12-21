@@ -864,11 +864,18 @@ export default function Lakou() {
             nextUsers[b].followers.push(a);
         } });
         const nextVideos = clips.map((c, i) => ({
-            id: c.id, owner: c.username, desc: c.description, hue: hues[i % hues.length], tags: [], shares: 0,
+            id: c.id, owner: c.username, desc: c.description, hue: hues[i % hues.length], tags: [], shares: Number(c.share_count || 0),
             src: `${SB_URL}/storage/v1/object/public/videos/${c.path}`, views: c.views, soundName: c.sound_name,
             likes: Number(c.like_count), likedBy: likes.filter((l) => l.clip_id === c.id).map((l) => names[l.user_id]).filter(Boolean),
             commentsArr: comments.filter((m) => m.clip_id === c.id).map((m) => ({ author: names[m.user_id] || "?", text: m.body, ts: Date.parse(m.created_at) })),
         }));
+        if (sbSession) {
+            try {
+                const mine = await sbFetch(`/rest/v1/clip_shares?select=clip_id&user_id=eq.${sbSession.user.id}`);
+                mySharedRef.current = new Set(mine.map((x) => x.clip_id));
+            }
+            catch (e) { }
+        }
         setUsers(nextUsers);
         setUserOrder(Object.keys(nextUsers));
         setVideos(nextVideos);
@@ -1383,14 +1390,15 @@ export default function Lakou() {
         if (!had && vid.owner !== currentUser)
             pushNotification(vid.owner, { type: "like", from: currentUser, videoId: id });
     }
+    const mySharedRef = useRef(new Set()); // vidéos que cette personne a déjà partagées
     function registerShare(id) {
-        if (isUuid(id) && sbSession)
-            sbFetch("/rest/v1/clip_shares?on_conflict=user_id,clip_id", { method: "POST", headers: { "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify({ clip_id: id }) }).catch(() => { });
-        setVideos((prev) => {
-            const next = prev.map((v) => (v.id === id ? { ...v, shares: (v.shares || 0) + 1 } : v));
-            storageSet("lakou:videos", next, true);
-            return next;
-        });
+        if (!currentUser || !sbSession || !isUuid(id))
+            return;
+        if (mySharedRef.current.has(id))
+            return; // un seul partage compté par personne et par vidéo
+        mySharedRef.current.add(id);
+        sbFetch("/rest/v1/clip_shares?on_conflict=user_id,clip_id", { method: "POST", headers: { "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify({ clip_id: id }) }).catch(() => { });
+        setVideos((prev) => prev.map((v) => (v.id === id ? { ...v, shares: (v.shares || 0) + 1 } : v)));
     }
     function addComment(id, text) {
         if (!currentUser) {
@@ -1681,6 +1689,15 @@ try {
     }
 }
 catch (e) { }
+let deepLinkClip = null; // vidéo ouverte depuis un lien partagé (#video=…)
+try {
+    const dl = new URLSearchParams(location.hash.slice(1)).get("video");
+    if (dl && /^[0-9a-f-]{36}$/i.test(dl)) {
+        deepLinkClip = dl;
+        history.replaceState(null, "", location.pathname + location.search);
+    }
+}
+catch (e) { }
 let sbSession = null; // { access_token, refresh_token, expires_at, user }
 const sbIdOf = {}; // nom d'utilisateur -> id du compte
 try {
@@ -1863,7 +1880,9 @@ function FeedView({ ctx }) {
     const byId = new Map(videos.map((v) => [v.id, v]));
     const ranked = ctx.feedRank ? ctx.feedRank.map((r) => byId.get(r.id)).filter(Boolean) : null;
     const reasons = new Map((ctx.feedRank || []).map((r) => [r.id, r.reason]));
-    const forYou = ranked ? [...local, ...ranked] : [...local, ...remote, ...videos];
+    const shared = deepLinkClip ? byId.get(deepLinkClip) : null;
+    const forYou0 = ranked ? [...local, ...ranked] : [...local, ...remote, ...videos];
+    const forYou = shared ? [shared, ...forYou0.filter((v) => v.id !== shared.id)] : forYou0;
     const base = (tab === "following" ? videos.filter((v) => following.includes(v.owner)) : forYou).filter((v) => !hiddenIds.includes(v.id));
     const [seed, setSeed] = useState(0); // 0 = ordre normal, sinon ordre mélangé (seulement sans classement serveur)
     const list = seed && !ranked ? [...base].sort((a, b) => mix(a.id, seed) - mix(b.id, seed)) : base;
@@ -1875,6 +1894,7 @@ function FeedView({ ctx }) {
     };
     const scroller = useRef(null);
     const [busy, refresh] = usePull(scroller, async () => {
+        deepLinkClip = null;
         await ctx.reloadData();
         if (SB_ON)
             await sbList().then(setRemote).catch((e) => ctx.showToast(e.message));
@@ -2004,10 +2024,28 @@ function Slide({ ctx, v, active, muted, setMuted, slideRef, following, onLike, o
                                     } }, style: { width: 46, height: 46, borderRadius: "50%", border: "2px solid #fff", background: theme.teal, color: "#fff", overflow: "hidden", padding: 0, fontWeight: 800, fontSize: 18 }, children: avatar ? _jsx("img", { src: avatar, alt: "", style: { width: "100%", height: "100%", objectFit: "cover" } }) : v.owner[0].toUpperCase() }), !isLocal && !following && v.owner !== ctx.currentUser && _jsx("button", { className: "lk-btn", "aria-label": t.follow, onClick: () => ctx.toggleFollow(v.owner, v.id), style: { position: "absolute", bottom: -8, left: 13, width: 20, height: 20, borderRadius: "50%", background: theme.sunset, color: "#fff", padding: 0, display: "flex", alignItems: "center", justifyContent: "center" }, children: _jsx(Plus, { size: 14 }) })] }), [[Heart, v.likes, () => onLike(false), "J'aime"],
                             !isLocal && [MessageCircle, (v.commentsArr || []).length, onComments, "Commentaires"],
                             [FolderHeart, saved ? "Enregistré" : "Garder", () => { saved ? savedIds.delete(v.id) : savedIds.add(v.id); setSaved(!saved); }, "Enregistrer"],
-                            !isLocal && [Share2, v.shares || 0, async () => { ctx.registerShare(v.id); try {
-                                    await navigator.clipboard.writeText("https://lakou.app/v/" + v.id);
-                                }
-                                catch (e) { } ctx.showToast(t.linkCopied); }, "Partager"],
+                            !isLocal && [Share2, v.shares || 0, async () => {
+                                    const url = location.origin + location.pathname + "#video=" + v.id;
+                                    try {
+                                        if (navigator.share) {
+                                            await navigator.share({ title: "Lakou", text: v.desc || "Regarde cette vidéo sur Lakou", url });
+                                            ctx.registerShare(v.id);
+                                            return;
+                                        }
+                                    }
+                                    catch (e) {
+                                        if (e && e.name === "AbortError")
+                                            return;
+                                    } // fenêtre fermée : rien n'est compté
+                                    try {
+                                        await navigator.clipboard.writeText(url);
+                                        ctx.registerShare(v.id);
+                                        ctx.showToast(t.linkCopied);
+                                    }
+                                    catch (e) {
+                                        ctx.showToast(url);
+                                    }
+                                }, "Partager"],
                             !isLocal && [MoreVertical, "", () => setMore((x) => !x), "Plus"],
                         ].filter(Boolean).map(([Icon, count, action, label]) => (_jsxs("button", { className: "lk-btn", "aria-label": label, onClick: action, "aria-pressed": Icon === Heart ? liked : undefined, style: { background: "none", color: Icon === Heart && liked ? theme.sunset : "#fff", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, fontSize: 11, fontWeight: 700, padding: 0 }, children: [_jsx(Icon, { size: 29, fill: Icon === Heart || (Icon === FolderHeart && saved) ? "currentColor" : "none" }), count !== "" && _jsx("span", { children: count })] }, label))), more && (_jsxs("div", { style: { position: "absolute", right: 40, bottom: 0, background: "rgba(0,0,0,.8)", borderRadius: 10, padding: 6, display: "flex", gap: 6 }, children: [_jsx("button", { className: "lk-btn", onClick: () => { setMore(false); onHide?.(); }, style: { background: "none", color: "#fff", fontSize: 12, fontWeight: 700, padding: "0 6px" }, children: "Pas int\u00E9ress\u00E9" }), _jsx(IconBtn, { theme: theme, onClick: onWhy, children: _jsx(Info, { size: 18 }) }), _jsx(IconBtn, { theme: theme, onClick: onReport, children: _jsx(Flag, { size: 17 }) })] }))] })] }) }));
 }
