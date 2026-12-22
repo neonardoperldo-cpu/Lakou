@@ -1287,37 +1287,54 @@ export default function Lakou() {
         setOnboardingUser(null);
         setView("feed");
     }
+    const [uploadError, setUploadError] = useState("");
+    const [uploading, setUploading] = useState(false);
     async function handleUpload(desc, file) {
-        if (file) {
-            try {
-                showToast("Préparation de la vidéo…");
-                file = await compressVideo(file);
-            }
-            catch (e) {
-                showToast(e.message);
-                return;
-            }
-        }
+        setUploadError("");
         if (!currentUser) {
             setView("auth");
             return;
         }
         if (!file) {
-            showToast("Choisis une vidéo avant de continuer.");
+            setUploadError("Choisis d'abord une vidéo.");
             return;
         }
-        if (!file) {
-            showToast("Choisis d'abord une vidéo.");
-            return;
+        // certains téléphones ne donnent pas le type du fichier : on le déduit du nom
+        if (!file.type) {
+            const ext = (file.name.split(".").pop() || "").toLowerCase();
+            const guessed = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm", "3gp": "video/3gpp" }[ext];
+            if (guessed)
+                file = new File([file], file.name, { type: guessed });
         }
-        if (!sbSession || !file.type.startsWith("video/")) {
-            // photos, textes, ou mode hors ligne : gardés sur cet appareil le temps de la session
+        // photos et textes : gardés sur cet appareil (pas encore publiés sur le serveur)
+        if (!file.type.startsWith("video/")) {
             sessionClips.unshift({ id: "local-" + Date.now(), owner: currentUser, desc: desc || "", src: URL.createObjectURL(file), image: true, likes: 0 });
-            showToast(sbSession ? "Photo gardée sur cet appareil (les photos ne sont pas encore publiées)." : "Publié sur cet appareil (mode test hors ligne).");
+            showToast("Photo gardée sur cet appareil seulement. Seules les vidéos sont publiées.");
             setView("feed");
             return;
         }
+        // hors ligne (aperçu de Claude, pas d'internet) : sur l'appareil, dit clairement
+        if (!sbOnline) {
+            sessionClips.unshift({ id: "local-" + Date.now(), owner: currentUser, desc: desc || "", src: URL.createObjectURL(file), image: false, likes: 0 });
+            showToast("Pas de connexion au serveur : vidéo gardée sur cet appareil seulement.");
+            setView("feed");
+            return;
+        }
+        // connecté à l'écran mais la session a expiré : il faut se reconnecter, sinon rien n'est envoyé
+        if (!sbSession) {
+            setUploadError("Ta session a expiré. Reconnecte-toi, puis publie à nouveau.");
+            setCurrentUser(null);
+            setView("auth");
+            return;
+        }
+        setUploading(true);
         try {
+            setUploadError("");
+            showToast("Préparation de la vidéo…");
+            const supported = ["video/mp4", "video/webm", "video/quicktime"].includes(file.type);
+            file = await compressVideo(file, !supported); // un format inconnu est converti
+            if (!["video/mp4", "video/webm", "video/quicktime"].includes(file.type))
+                throw new Error("Format de vidéo non pris en charge. Utilise une vidéo MP4.");
             showToast("Envoi en cours…");
             await sbUploadClip(file, desc, pickedSound?.name);
             pickedSound = null;
@@ -1326,18 +1343,11 @@ export default function Lakou() {
             setView("feed");
         }
         catch (e) {
-            showToast(e.message);
+            setUploadError(e.message || "L'envoi a échoué. Réessaie.");
         }
-        return;
-        // Sans Supabase : la vidéo ou la photo reste sur cet appareil.
-        if (!file) {
-            showToast("Choisis d'abord une vidéo ou une photo.");
-            return;
+        finally {
+            setUploading(false);
         }
-        sessionClips.unshift({ id: "local-" + Date.now(), owner: currentUser, desc: desc || "", src: URL.createObjectURL(file), image: file.type.startsWith("image/"), soundName: pickedSound?.name, likes: 0 });
-        pickedSound = null;
-        showToast("Publié sur cet appareil ✓");
-        setView("feed");
     }
     // Vues des vidéos du serveur : comptées par la base (voir recordView). Ici, seulement les vidéos locales.
     async function recordView(id, watched, duration) {
@@ -1581,7 +1591,7 @@ export default function Lakou() {
         currentUser, setCurrentUser, showToast, persistUsers, registerView, toggleLike, registerShare, addComment, toggleFollow,
         requestVerification, approveVerification, submitReport, resolveReport, toggleTwoFA, markLesson,
         createCollection, toggleInCollection, moderateVideo, deleteVideo, setView, myVideos, myTotalViews, myPending,
-        totalViews, totalRevenue, handleUpload,
+        totalViews, totalRevenue, handleUpload, uploadError, uploading,
         handleGoogleAuth, handlePhoneSendCode, handlePhoneVerify, handleForgotSendCode, handleForgotReset,
         completeOnboarding, removeDevice,
         stories: activeStories, postStory, viewStory, likeStory, replyStory,
@@ -2215,7 +2225,7 @@ const sessionClips = []; // publications gardées le temps de la session (sans s
 const MAX_SECONDS = 10; // durée maximale d'une vidéo
 const BITRATE = 1400000; // environ 2 Mo pour 10 secondes
 // Refuse les vidéos trop longues et réduit les fichiers lourds (la réduction prend le temps de la vidéo).
-async function compressVideo(file) {
+async function compressVideo(file, force) {
     if (!file.type.startsWith("video/"))
         return file;
     const v = document.createElement("video");
@@ -2225,7 +2235,7 @@ async function compressVideo(file) {
     // les enregistrements du navigateur annoncent parfois une durée infinie
     if (Number.isFinite(v.duration) && v.duration > MAX_SECONDS + 0.5)
         throw new Error(`Vidéo trop longue : ${MAX_SECONDS} secondes maximum.`);
-    if (file.size <= 2.5 * 1024 * 1024)
+    if (!force && file.size <= 2.5 * 1024 * 1024)
         return file;
     if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream)
         throw new Error("Ce téléphone ne peut pas réduire la vidéo. Choisis-en une plus légère.");
@@ -2436,7 +2446,7 @@ function UploadView({ ctx }) {
     if (!ctx.currentUser) {
         return (_jsxs("div", { style: { padding: 24, textAlign: "center" }, children: [_jsx(Lock, { size: 28, color: theme.muted, style: { marginBottom: 10 } }), _jsx("div", { style: { color: theme.muted, fontSize: 13, marginBottom: 14 }, children: t.needAccount }), _jsx("button", { className: "lk-btn", onClick: () => ctx.setView("auth"), style: { background: theme.teal, color: "#fff", fontWeight: 700, padding: "10px 20px", borderRadius: 12 }, children: t.login })] }));
     }
-    return (_jsxs("div", { style: { padding: 18 }, children: [_jsx("div", { className: "lk-display", style: { fontSize: 17, fontWeight: 700, marginBottom: 14 }, children: t.uploadTitle }), _jsx("label", { style: { display: "block", fontSize: 11, color: theme.muted, fontWeight: 700, marginBottom: 6 }, children: t.chooseFile }), _jsx("div", { style: { border: `1.5px dashed ${theme.edge}`, borderRadius: 12, padding: 14, marginBottom: 10 }, children: _jsx("input", { type: "file", accept: "video/*", onChange: (e) => setFile(e.target.files[0]), style: { fontSize: 12, color: theme.muted, width: "100%" } }) }), _jsxs("button", { className: "lk-btn", onClick: () => setShowEditor(true), style: { display: "flex", alignItems: "center", gap: 6, background: "none", border: `1px solid ${theme.edge}`, color: theme.cream, borderRadius: 10, padding: "8px 12px", fontSize: 12, marginBottom: 14 }, children: [_jsx(Scissors, { size: 14 }), " ", t.editorTitle] }), _jsx("label", { style: { display: "block", fontSize: 11, color: theme.muted, fontWeight: 700, marginBottom: 6 }, children: t.uploadDesc }), _jsx("textarea", { value: desc, onChange: (e) => setDesc(e.target.value), rows: 3, style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 12, padding: 10, color: theme.cream, fontSize: 13, marginBottom: 10, fontFamily: "inherit" } }), _jsx("button", { className: "lk-btn", onClick: () => ctx.handleUpload(desc, file), style: { width: "100%", background: theme.teal, color: "#fff", fontWeight: 700, padding: 12, borderRadius: 12, fontSize: 13.5 }, children: t.uploadBtn }), !SB_ON && _jsx("div", { style: { fontSize: 11, color: theme.muted, textAlign: "center", marginTop: 10 }, children: "Sans serveur : la publication reste sur cet appareil et dispara\u00EEt \u00E0 la relance." }), _jsx("div", { style: { fontSize: 11, color: theme.muted, textAlign: "center", marginTop: 6 }, children: "La mon\u00E9tisation est d\u00E9sactiv\u00E9e tant qu'aucun revenu publicitaire r\u00E9el n'est disponible." }), showEditor && _jsx(EditorModal, { t: t, theme: theme, onClose: () => setShowEditor(false) }), showAI && _jsx(AIToolsModal, { t: t, theme: theme, desc: desc, onUse: (v) => setDesc(v), onClose: () => setShowAI(false) })] }));
+    return (_jsxs("div", { style: { padding: 18 }, children: [_jsx("div", { className: "lk-display", style: { fontSize: 17, fontWeight: 700, marginBottom: 14 }, children: t.uploadTitle }), _jsx("label", { style: { display: "block", fontSize: 11, color: theme.muted, fontWeight: 700, marginBottom: 6 }, children: t.chooseFile }), file && _jsxs("div", { style: { fontSize: 12, color: theme.gold, marginBottom: 8, overflowWrap: "anywhere" }, children: ["Fichier choisi : ", file.name, " (", (file.size / 1048576).toFixed(1), " Mo)"] }), _jsx("div", { style: { border: `1.5px dashed ${theme.edge}`, borderRadius: 12, padding: 14, marginBottom: 10 }, children: _jsx("input", { type: "file", accept: "video/*", onChange: (e) => setFile(e.target.files[0]), style: { fontSize: 12, color: theme.muted, width: "100%" } }) }), _jsxs("button", { className: "lk-btn", onClick: () => setShowEditor(true), style: { display: "flex", alignItems: "center", gap: 6, background: "none", border: `1px solid ${theme.edge}`, color: theme.cream, borderRadius: 10, padding: "8px 12px", fontSize: 12, marginBottom: 14 }, children: [_jsx(Scissors, { size: 14 }), " ", t.editorTitle] }), _jsx("label", { style: { display: "block", fontSize: 11, color: theme.muted, fontWeight: 700, marginBottom: 6 }, children: t.uploadDesc }), _jsx("textarea", { value: desc, onChange: (e) => setDesc(e.target.value), rows: 3, style: { width: "100%", background: theme.card, border: `1px solid ${theme.edge}`, borderRadius: 12, padding: 10, color: theme.cream, fontSize: 13, marginBottom: 10, fontFamily: "inherit" } }), ctx.uploadError && _jsx("div", { role: "alert", style: { background: `${theme.sunset}22`, border: `1px solid ${theme.sunset}`, color: theme.cream, borderRadius: 10, padding: 10, fontSize: 12.5, marginBottom: 10 }, children: ctx.uploadError }), _jsx("button", { className: "lk-btn", disabled: ctx.uploading, onClick: () => ctx.handleUpload(desc, file), style: { width: "100%", background: theme.teal, color: "#fff", fontWeight: 700, padding: 12, borderRadius: 12, fontSize: 13.5, opacity: ctx.uploading ? 0.6 : 1 }, children: ctx.uploading ? "Envoi en cours…" : ctx.lang === "ht" ? "Pibliye" : "Publier" }), !SB_ON && _jsx("div", { style: { fontSize: 11, color: theme.muted, textAlign: "center", marginTop: 10 }, children: "Sans serveur : la publication reste sur cet appareil et dispara\u00EEt \u00E0 la relance." }), _jsx("div", { style: { fontSize: 11, color: theme.muted, textAlign: "center", marginTop: 6 }, children: "La mon\u00E9tisation est d\u00E9sactiv\u00E9e tant qu'aucun revenu publicitaire r\u00E9el n'est disponible." }), showEditor && _jsx(EditorModal, { t: t, theme: theme, onClose: () => setShowEditor(false) }), showAI && _jsx(AIToolsModal, { t: t, theme: theme, desc: desc, onUse: (v) => setDesc(v), onClose: () => setShowAI(false) })] }));
 }
 function EditorModal({ t, theme, onClose }) {
     const [trim, setTrim] = useState(50);
